@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -77,5 +78,38 @@ func TestTurnstilePage(t *testing.T) {
 	}
 	if out := string(turnstilePage([]byte("<p>tanpa widget</p>"), base)); out != "<p>tanpa widget</p>" {
 		t.Fatalf("halaman biasa diubah: %s", out)
+	}
+}
+
+func TestLinkHeaderRewrite(t *testing.T) {
+	base, _ := url.Parse("https://a.example/dashboard")
+	resp := &http.Response{
+		Header: http.Header{
+			"Content-Type": {"text/html; charset=utf-8"},
+			"Link":         {`<https://a.example/build/app.js>; rel="modulepreload"; as="script", </x.css>; rel=preload`},
+		},
+		Body:    io.NopCloser(strings.NewReader("")),
+		Request: &http.Request{URL: base, Method: "GET"},
+	}
+	if err := modify(resp); err != nil {
+		t.Fatal(err)
+	}
+	got := resp.Header.Get("Link")
+	want := `<` + prefix + `https/a.example/build/app.js>; rel="modulepreload"; as="script", <` + prefix + `https/a.example/x.css>; rel=preload`
+	if got != want {
+		t.Fatalf("Link header:\n got %q\nwant %q", got, want)
+	}
+}
+
+// Case-insensitive url() must not lowercase identifiers like .matchesUrl(
+func TestCSSRewriteKeepsCase(t *testing.T) {
+	base, _ := url.Parse("https://a.example/dashboard")
+	in := []byte(`e=new P(a,b,c).matchesUrl(t);var x=url(/logo.png)`)
+	out := string(rewriteCSS(in, base))
+	if strings.Contains(out, "matchesurl") {
+		t.Fatalf("identifier dirusak: %s", out)
+	}
+	if !strings.Contains(out, "url("+prefix+"https/a.example/logo.png)") {
+		t.Fatalf("url() tidak di-rewrite: %s", out)
 	}
 }

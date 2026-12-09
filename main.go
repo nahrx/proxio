@@ -101,6 +101,11 @@ var wo=window.open;window.open=function(u){if(u)arguments[0]=px(u);return wo.app
 var sa=Element.prototype.setAttribute;Element.prototype.setAttribute=function(n,v){
 if(typeof v==='string'&&(n==='href'||n==='src'||n==='action'||n==='poster'))v=px(v);
 return sa.call(this,n,v);};
+[['HTMLScriptElement','src'],['HTMLLinkElement','href'],['HTMLImageElement','src'],['HTMLIFrameElement','src'],['HTMLAnchorElement','href'],['HTMLFormElement','action'],['HTMLSourceElement','src']].forEach(function(p){
+var c=window[p[0]];if(!c)return;var d=Object.getOwnPropertyDescriptor(c.prototype,p[1]);
+if(!d||!d.set)return;
+Object.defineProperty(c.prototype,p[1],{configurable:true,enumerable:d.enumerable,get:d.get,
+set:function(v){try{v=px(v);}catch(e){}return d.set.call(this,v);}});});
 document.addEventListener('click',function(e){var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;
 if(!a)return;var h=a.getAttribute('href');if(!h)return;var n=px(h);if(n!==h)a.setAttribute('href',n);},true);
 if(navigator.serviceWorker&&navigator.serviceWorker.register){
@@ -389,7 +394,7 @@ func logRequests(next http.Handler) http.Handler {
 }
 
 var attrRe = regexp.MustCompile(`(?i)\b(href|src|action|poster|formaction|data-src)=("|')([^"']*)("|')`)
-var cssURLRe = regexp.MustCompile(`(?i)url\((['"]?)([^)'"]*)(['"]?)\)`)
+var cssURLRe = regexp.MustCompile(`(?i)(url\(\s*)(['"]?)([^)'"]*)(['"]?\s*\))`)
 var headRe = regexp.MustCompile(`(?i)<head[^>]*>`)
 var baseRe = regexp.MustCompile(`(?i)<base[\s>/]`)
 
@@ -398,6 +403,9 @@ var baseRe = regexp.MustCompile(`(?i)<base[\s>/]`)
 // home page instead of the site's root.
 var refreshTagRe = regexp.MustCompile(`(?i)<meta[^>]+http-equiv\s*=\s*["']?refresh["']?[^>]*>`)
 var refreshURLRe = regexp.MustCompile(`(?i)(url\s*=\s*)([^"'>\s;]+)`)
+
+// linkURLRe picks the <url> targets out of a Link: response header.
+var linkURLRe = regexp.MustCompile(`<[^>]+>`)
 
 // locDQ/locSQ: Go's regexp has no backreferences, so one pattern per quote.
 var locDQ = regexp.MustCompile(`(?i)((?:window|document|top|self|parent)\s*\.\s*)?location\s*(\.\s*(?:href|replace|assign)\s*)?(=\s*|\()\s*"([^"\n]*)"`)
@@ -454,7 +462,9 @@ func rewriteRef(v string, base *url.URL) string {
 func rewriteCSS(b []byte, base *url.URL) []byte {
 	return cssURLRe.ReplaceAllFunc(b, func(m []byte) []byte {
 		s := cssURLRe.FindSubmatch(m)
-		return []byte("url(" + string(s[1]) + rewriteRef(string(s[2]), base) + string(s[3]) + ")")
+		// s[1] is echoed verbatim: rewriting "Url(" to "url(" corrupts JS
+		// identifiers such as .matchesUrl( — the pattern is case-insensitive.
+		return []byte(string(s[1]) + string(s[2]) + rewriteRef(string(s[3]), base) + string(s[4]))
 	})
 }
 
@@ -619,6 +629,13 @@ func modify(resp *http.Response) error {
 	}
 	if rv := h.Get("Refresh"); rv != "" {
 		h.Set("Refresh", rewriteRefresh(rv, base))
+	}
+	// Link: <https://host/x>; rel=preload — browser honours it before HTML parse,
+	// so real-host URLs there bypass the shim and get blocked (CORS/PNA).
+	if lk := h.Get("Link"); lk != "" {
+		h.Set("Link", linkURLRe.ReplaceAllStringFunc(lk, func(m string) string {
+			return "<" + rewriteRef(m[1:len(m)-1], base) + ">"
+		}))
 	}
 
 	ct := strings.ToLower(h.Get("Content-Type"))
